@@ -1,0 +1,305 @@
+import asyncio
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import ContextTypes
+from utils.decorators import owner_only
+from database import get_stats, ban_user, get_broadcast_logs, add_group, get_gban_count, get_all_group_ids
+from utils.helpers import format_stats, get_uptime
+from utils.cache import invalidate_ban
+from telegram.error import BadRequest, Forbidden
+
+
+def _admin_keyboard():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("📊 Stats", callback_data="adm_stats"),
+            InlineKeyboardButton("📜 Logs", callback_data="adm_logs"),
+        ],
+        [
+            InlineKeyboardButton("📢 Broadcast", callback_data="adm_broadcast"),
+            InlineKeyboardButton("🔄 Refresh", callback_data="adm_refresh"),
+        ],
+        [
+            InlineKeyboardButton("🔨 GBan Panel", callback_data="adm_gban"),
+            InlineKeyboardButton("📋 GBan List", callback_data="adm_gbanlist"),
+        ],
+    ])
+
+
+@owner_only
+async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = await get_stats()
+    gbanned = await get_gban_count()
+    text = (
+        "╔══════════════════════╗\n"
+        "       🛡️ *ADMIN PANEL*\n"
+        "╚══════════════════════╝\n\n"
+        f"👥 Users: `{data['total_users']}`  🏘️ Groups: `{data['total_groups']}`\n"
+        f"🗑️ Deleted: `{data['deleted']}`  ⏱️ Uptime: `{get_uptime()}`\n"
+        f"🔨 GBanned: `{gbanned}`\n\n"
+        "Use the buttons below or:\n"
+        "/stats — Full stats\n"
+        "/broadcast — Start broadcast\n"
+        "/logs — Broadcast history\n"
+        "/gban <id> • /gunban <id> • /gbanlist\n"
+        "/ban <id> • /unban <id>"
+    )
+    await update.message.reply_text(text, parse_mode="Markdown", reply_markup=_admin_keyboard())
+
+
+@owner_only
+async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = await get_stats()
+    await update.effective_message.reply_text(format_stats(data), parse_mode="Markdown")
+
+
+@owner_only
+async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Ban user from bot AND kick from all groups/channels.
+    Usage: /ban <user_id> [reason]  OR  reply to a message + /ban [reason]
+    """
+    msg = update.effective_message
+
+    # Resolve target
+    user_id = None
+    reason = "No reason provided"
+    display = ""
+
+    if msg.reply_to_message and msg.reply_to_message.from_user:
+        u = msg.reply_to_message.from_user
+        user_id = u.id
+        display = u.mention_markdown()
+        reason = " ".join(context.args) if context.args else reason
+    elif context.args:
+        try:
+            user_id = int(context.args[0])
+            display = f"`{user_id}`"
+            reason = " ".join(context.args[1:]) if len(context.args) > 1 else reason
+        except ValueError:
+            await msg.reply_text("❌ Invalid user ID. Usage: `/ban <user_id> [reason]`", parse_mode="Markdown")
+            return
+
+    if not user_id:
+        await msg.reply_text(
+            "📖 *Ban — Usage*\n\n"
+            "• Reply to a message: `/ban [reason]`\n"
+            "• By ID: `/ban 123456789 reason`\n\n"
+            "Bans the user from the bot *and* kicks them from all groups/channels I admin.",
+            parse_mode="Markdown",
+        )
+        return
+
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ Confirm Ban", callback_data=f"ban_do:{user_id}:{reason[:50]}"),
+        InlineKeyboardButton("❌ Cancel", callback_data="ban_cancel"),
+    ]])
+    await msg.reply_text(
+        f"🚫 *Ban Confirmation*\n\n"
+        f"👤 User: {display}\n"
+        f"🆔 ID: `{user_id}`\n"
+        f"📝 Reason: _{reason}_\n\n"
+        "This will ban them from the bot *and* kick from all groups.",
+        parse_mode="Markdown",
+        reply_markup=keyboard,
+    )
+
+
+@owner_only
+async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Unban a user. Usage: /unban <user_id>"""
+    msg = update.effective_message
+    user_id = None
+
+    if msg.reply_to_message and msg.reply_to_message.from_user:
+        user_id = msg.reply_to_message.from_user.id
+    elif context.args:
+        try:
+            user_id = int(context.args[0])
+        except ValueError:
+            await msg.reply_text("❌ Invalid user ID.", parse_mode="Markdown")
+            return
+
+    if not user_id:
+        await msg.reply_text("Usage: `/unban <user_id>`  or reply to a message.", parse_mode="Markdown")
+        return
+
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ Confirm Unban", callback_data=f"unban_do:{user_id}"),
+        InlineKeyboardButton("❌ Cancel", callback_data="ban_cancel"),
+    ]])
+    await msg.reply_text(
+        f"🔓 *Unban Confirmation*\n\n"
+        f"🆔 ID: `{user_id}`\n\n"
+        "This will restore their access to the bot.",
+        parse_mode="Markdown",
+        reply_markup=keyboard,
+    )
+
+
+@owner_only
+async def logs_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    logs = await get_broadcast_logs(10)
+    if not logs:
+        await update.message.reply_text("📭 No broadcasts yet.")
+        return
+    lines = ["📜 *Last 10 Broadcasts:*\n"]
+    for i, row in enumerate(logs, 1):
+        sent_at, bc_type, target, success, failed, blocked = row
+        lines.append(
+            f"*{i}.* `{sent_at}`\n"
+            f"   Type: `{bc_type}` | Target: `{target}`\n"
+            f"   ✅ {success} | ❌ {failed} | 🚫 {blocked}\n"
+        )
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+
+
+@owner_only
+async def addgroup_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
+        await update.message.reply_text("Usage: /addgroup <chat_id>")
+        return
+    try:
+        chat_id = int(context.args[0])
+        chat = await context.bot.get_chat(chat_id)
+        await add_group(chat_id, chat.title or "Unknown", chat.type)
+        await update.message.reply_text(f"✅ Added `{chat.title}` (`{chat_id}`) to DB.", parse_mode="Markdown")
+    except Exception as e:
+        await update.message.reply_text(f"❌ Error: {e}")
+
+
+async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    if query.data == "adm_stats":
+        data = await get_stats()
+        await query.message.reply_text(format_stats(data), parse_mode="Markdown")
+
+    elif query.data == "adm_logs":
+        logs = await get_broadcast_logs(10)
+        if not logs:
+            await query.message.reply_text("📭 No broadcasts yet.")
+            return
+        lines = ["📜 *Last 10 Broadcasts:*\n"]
+        for i, row in enumerate(logs, 1):
+            sent_at, bc_type, target, success, failed, blocked = row
+            lines.append(
+                f"*{i}.* `{sent_at}`\n"
+                f"   Type: `{bc_type}` | Target: `{target}`\n"
+                f"   ✅ {success} | ❌ {failed} | 🚫 {blocked}\n"
+            )
+        await query.message.reply_text("\n".join(lines), parse_mode="Markdown")
+
+    elif query.data == "adm_broadcast":
+        await query.message.reply_text(
+            "📢 Use /broadcast to start the broadcast wizard."
+        )
+
+    elif query.data == "adm_refresh":
+        data = await get_stats()
+        gbanned = await get_gban_count()
+        text = (
+            "╔══════════════════════╗\n"
+            "       🛡️ *ADMIN PANEL*\n"
+            "╚══════════════════════╝\n\n"
+            f"👥 Users: `{data['total_users']}`  🏘️ Groups: `{data['total_groups']}`\n"
+            f"🗑️ Deleted: `{data['deleted']}`  ⏱️ Uptime: `{get_uptime()}`\n"
+            f"🔨 GBanned: `{gbanned}`\n\n"
+            "Use the buttons below or:\n"
+            "/stats — Full stats\n"
+            "/broadcast — Start broadcast\n"
+            "/logs — Broadcast history\n"
+            "/gban <id> • /gunban <id> • /gbanlist\n"
+            "/ban <id> • /unban <id>"
+        )
+        try:
+            await query.message.edit_text(text, parse_mode="Markdown", reply_markup=_admin_keyboard())
+        except Exception:
+            pass
+
+    elif query.data == "adm_gban":
+        await query.message.reply_text(
+            "🔨 *Global Ban — Quick Guide*\n\n"
+            "*GBan a user (owner only):*\n"
+            "• Reply to their message: `/gban [reason]`\n"
+            "• By ID: `/gban 123456789 spammer`\n\n"
+            "*GUnban a user:*\n"
+            "• Reply: `/gunban`\n"
+            "• By ID: `/gunban 123456789`\n\n"
+            "*View gban list:*\n"
+            "• `/gbanlist` — paginated inline list\n\n"
+            "_All gban notifications auto-delete after 30s._",
+            parse_mode="Markdown",
+        )
+
+    elif query.data == "adm_gbanlist":
+        from handlers.gban import _show_gbanlist
+        await _show_gbanlist(query.message, page=0, edit=False)
+
+
+async def _auto_delete(msg, delay: int = 30):
+    async def _del():
+        await asyncio.sleep(delay)
+        try:
+            await msg.delete()
+        except Exception:
+            pass
+    asyncio.create_task(_del())
+
+
+async def ban_action_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handles ban_do / unban_do / ban_cancel inline button callbacks."""
+    query = update.callback_query
+    await query.answer()
+    data = query.data
+
+    if data == "ban_cancel":
+        await query.message.edit_text("❌ Action cancelled.")
+        return
+
+    if data.startswith("ban_do:"):
+        parts = data.split(":", 2)
+        user_id = int(parts[1])
+        reason = parts[2] if len(parts) > 2 else "No reason provided"
+
+        # Ban in DB
+        await ban_user(user_id, ban=True)
+        await invalidate_ban(user_id)  # bust cache
+
+        # Kick from all groups/channels concurrently (max 30 parallel)
+        group_ids = await get_all_group_ids()
+        sem = asyncio.Semaphore(30)
+
+        async def _kick(chat_id: int):
+            async with sem:
+                try:
+                    await context.bot.ban_chat_member(chat_id, user_id)
+                except (Forbidden, BadRequest):
+                    pass
+                except Exception:
+                    pass
+
+        await asyncio.gather(*[_kick(cid) for cid in group_ids], return_exceptions=True)
+        kicked = len(group_ids)
+
+        result = await query.message.edit_text(
+            f"🚫 *Ban Successful*\n\n"
+            f"🆔 User `{user_id}` has been banned.\n"
+            f"📝 Reason: _{reason}_\n"
+            f"🏘️ Kicked from `{kicked}` group(s).\n\n"
+            f"_This message will self-destruct in 30s._",
+            parse_mode="Markdown",
+        )
+        await _auto_delete(result, delay=30)
+
+    elif data.startswith("unban_do:"):
+        user_id = int(data.split(":")[1])
+        await ban_user(user_id, ban=False)
+        await invalidate_ban(user_id)  # bust cache
+
+        result = await query.message.edit_text(
+            f"🔓 *Unban Successful*\n\n"
+            f"🆔 User `{user_id}` has been unbanned.\n\n"
+            f"_This message will self-destruct in 30s._",
+            parse_mode="Markdown",
+        )
+        await _auto_delete(result, delay=30)
