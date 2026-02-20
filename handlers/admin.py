@@ -2,9 +2,14 @@ import asyncio
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from utils.decorators import owner_only
-from database import get_stats, ban_user, get_broadcast_logs, add_group, get_gban_count, get_all_group_ids
+from database import (
+    get_stats, ban_user, get_broadcast_logs, add_group,
+    get_gban_count, get_all_group_ids, set_setting, get_setting,
+    get_all_groups_info,
+)
 from utils.helpers import format_stats, get_uptime
 from utils.cache import invalidate_ban
+from utils.logger import log_event, _user_line
 from telegram.error import BadRequest, Forbidden
 
 
@@ -41,7 +46,8 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/broadcast — Start broadcast\n"
         "/logs — Broadcast history\n"
         "/gban <id> • /gunban <id> • /gbanlist\n"
-        "/ban <id> • /unban <id>"
+        "/ban <id> • /unban <id>\n"
+        "/setchannel <url> — Set channel button link"
     )
     await update.message.reply_text(text, parse_mode="Markdown", reply_markup=_admin_keyboard())
 
@@ -152,6 +158,46 @@ async def logs_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 
+async def _build_mychats_text() -> str:
+    """Build a formatted list of all connected groups & channels."""
+    chats = await get_all_groups_info()
+    if not chats:
+        return (
+            "📋 *Connected Groups & Channels*\n\n"
+            "No groups or channels connected yet.\n"
+            "_Add the bot as admin to a group or channel first._"
+        )
+    type_icon = {
+        "group": "👥",
+        "supergroup": "👥",
+        "channel": "📣",
+    }
+    groups = [(cid, t, ct) for cid, t, ct in chats if ct in ("group", "supergroup")]
+    channels = [(cid, t, ct) for cid, t, ct in chats if ct == "channel"]
+
+    lines = [f"📋 *Connected Chats* — {len(chats)} total\n"]
+
+    if channels:
+        lines.append(f"📣 *Channels ({len(channels)}):*")
+        for cid, title, ct in channels:
+            lines.append(f"  • {title} — `{cid}`")
+        lines.append("")
+
+    if groups:
+        lines.append(f"👥 *Groups ({len(groups)}):*")
+        for cid, title, ct in groups:
+            lines.append(f"  • {title} — `{cid}`")
+
+    return "\n".join(lines)
+
+
+@owner_only
+async def mychats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """List all connected groups and channels."""
+    text = await _build_mychats_text()
+    await update.effective_message.reply_text(text, parse_mode="Markdown")
+
+
 @owner_only
 async def addgroup_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not context.args:
@@ -164,6 +210,37 @@ async def addgroup_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"✅ Added `{chat.title}` (`{chat_id}`) to DB.", parse_mode="Markdown")
     except Exception as e:
         await update.message.reply_text(f"❌ Error: {e}")
+
+
+@owner_only
+async def setchannel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Set the Channel button URL shown to users on /start.
+    Usage: /setchannel https://t.me/yourchannel
+    """
+    msg = update.effective_message
+    if not context.args:
+        current = await get_setting("channel_url", "Not set")
+        await msg.reply_text(
+            f"📢 *Channel Button URL*\n\n"
+            f"Current: `{current}`\n\n"
+            "Usage: `/setchannel https://t.me/yourchannel`",
+            parse_mode="Markdown",
+        )
+        return
+    url = context.args[0].strip()
+    if not url.startswith(("http://", "https://", "tg://")):
+        await msg.reply_text("❌ Invalid URL. Must start with `https://` or `tg://`.", parse_mode="Markdown")
+        return
+    await set_setting("channel_url", url)
+    await msg.reply_text(f"✅ Channel button URL updated to:\n`{url}`", parse_mode="Markdown")
+    # Log the change
+    owner = update.effective_user
+    await log_event(
+        context.bot,
+        f"⚙️ *Channel URL Updated*\n"
+        f"👑 Owner: {_user_line(owner)}\n"
+        f"🔗 New URL: `{url}`"
+    )
 
 
 async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -209,7 +286,8 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "/broadcast — Start broadcast\n"
             "/logs — Broadcast history\n"
             "/gban <id> • /gunban <id> • /gbanlist\n"
-            "/ban <id> • /unban <id>"
+            "/ban <id> • /unban <id>\n"
+            "/setchannel <url> — Set channel button link"
         )
         try:
             await query.message.edit_text(text, parse_mode="Markdown", reply_markup=_admin_keyboard())
@@ -291,6 +369,17 @@ async def ban_action_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
         await _auto_delete(result, delay=30)
 
+        # Log to channel
+        owner = query.from_user
+        await log_event(
+            context.bot,
+            f"🚫 *User Banned*\n"
+            f"👑 By: {_user_line(owner)}\n"
+            f"🆔 Target: `{user_id}`\n"
+            f"📝 Reason: _{reason}_\n"
+            f"🏘️ Kicked from `{kicked}` group(s)"
+        )
+
     elif data.startswith("unban_do:"):
         user_id = int(data.split(":")[1])
         await ban_user(user_id, ban=False)
@@ -303,3 +392,12 @@ async def ban_action_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             parse_mode="Markdown",
         )
         await _auto_delete(result, delay=30)
+
+        # Log to channel
+        owner = query.from_user
+        await log_event(
+            context.bot,
+            f"🔓 *User Unbanned*\n"
+            f"👑 By: {_user_line(owner)}\n"
+            f"🆔 Target: `{user_id}`"
+        )

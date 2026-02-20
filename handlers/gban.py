@@ -6,6 +6,7 @@ from telegram.error import BadRequest, Forbidden
 from utils.decorators import owner_only
 from utils.helpers import is_owner
 from utils.cache import invalidate_ban
+from utils.logger import log_event, _user_line
 from database import (
     gban_user, gunban_user, is_gbanned,
     get_gban_list, get_gban_count, get_all_group_ids,
@@ -247,6 +248,17 @@ async def gban_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown",
         )
         await _auto_delete(result, delay=30)
+
+        # Log to channel
+        owner = query.from_user
+        await log_event(
+            context.bot,
+            f"🔨 *Global Ban Applied*\n"
+            f"👑 By: {_user_line(owner)}\n"
+            f"🆔 Target: `{user_id}`\n"
+            f"📝 Reason: _{reason}_\n"
+            f"🏘️ Kicked from `{kicked}` group(s)"
+        )
         return
 
     # ── Confirm GUnban ──
@@ -262,6 +274,15 @@ async def gban_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown",
         )
         await _auto_delete(result, delay=30)
+
+        # Log to channel
+        owner = query.from_user
+        await log_event(
+            context.bot,
+            f"🔓 *Global Ban Removed*\n"
+            f"👑 By: {_user_line(owner)}\n"
+            f"🆔 Target: `{user_id}`"
+        )
         return
 
 

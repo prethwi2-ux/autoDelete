@@ -63,6 +63,11 @@ async def init_db():
                 banned_by   INTEGER
             );
 
+            CREATE TABLE IF NOT EXISTS bot_settings (
+                key         TEXT PRIMARY KEY,
+                value       TEXT NOT NULL
+            );
+
             -- Indexes for fast lookups at scale
             CREATE INDEX IF NOT EXISTS idx_users_banned ON users(is_banned);
             CREATE INDEX IF NOT EXISTS idx_users_joined ON users(joined_at);
@@ -125,6 +130,13 @@ async def get_all_group_ids() -> list[int]:
         async with db.execute("SELECT chat_id FROM groups") as cur:
             rows = await cur.fetchall()
             return [r[0] for r in rows]
+
+
+async def get_all_groups_info() -> list[tuple]:
+    """Return (chat_id, title, chat_type) for all registered groups/channels."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT chat_id, title, chat_type FROM groups ORDER BY title") as cur:
+            return await cur.fetchall()
 
 
 # ── Groups ──────────────────────────────────────────────────────────────────────
@@ -299,3 +311,24 @@ async def get_gban_count() -> int:
         async with db.execute("SELECT COUNT(*) FROM gbanned_users") as cur:
             row = await cur.fetchone()
             return row[0] if row else 0
+
+
+# ── Bot settings ───────────────────────────────────────────────────────────────
+
+async def get_setting(key: str, default: str = "") -> str:
+    """Retrieve a persisted bot setting by key."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT value FROM bot_settings WHERE key=?", (key,)) as cur:
+            row = await cur.fetchone()
+            return row[0] if row else default
+
+
+async def set_setting(key: str, value: str) -> None:
+    """Persist a bot setting (upsert)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO bot_settings (key, value) VALUES (?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+        await db.commit()

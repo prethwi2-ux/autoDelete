@@ -7,6 +7,7 @@ from telegram.ext import (
 from telegram.error import Forbidden, BadRequest
 from utils.decorators import owner_only
 from utils.helpers import parse_inline_buttons
+from utils.logger import log_event, _user_line
 from database import get_all_user_ids, get_all_group_ids, log_broadcast
 from config import BROADCAST_DELAY
 
@@ -227,6 +228,16 @@ async def bc_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Log broadcast
     await log_broadcast(bc_type, target, success, failed, blocked)
 
+    # Log to channel
+    sender = query.from_user
+    await log_event(
+        context.bot,
+        f"📢 *Broadcast Sent*\n"
+        f"👑 By: {_user_line(sender)}\n"
+        f"📌 Type: `{bc_type}` | Target: `{target}`\n"
+        f"✅ Delivered: `{success}` | ❌ Failed: `{failed}` | 🚫 Blocked: `{blocked}`"
+    )
+
     await progress_msg.edit_text(
         f"📢 *Broadcast Complete!*\n\n"
         f"✅ Delivered: `{success}`\n"
@@ -290,7 +301,6 @@ def get_broadcast_conversation() -> ConversationHandler:
             BC_CONFIRM: [CallbackQueryHandler(bc_confirm, pattern="^bc_send|bc_cancel$")],
         },
         fallbacks=[CommandHandler("cancel", bc_cancel)],
-        per_message=False,
         per_chat=True,
         per_user=True,
     )

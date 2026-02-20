@@ -2,7 +2,7 @@ import asyncio
 import logging
 import traceback
 
-from telegram import Update
+from telegram import Update, BotCommand, BotCommandScopeChat, BotCommandScopeDefault
 from telegram.ext import (
     ApplicationBuilder, CommandHandler, MessageHandler,
     CallbackQueryHandler, ChatMemberHandler, filters,
@@ -12,7 +12,8 @@ from database import init_db
 from handlers.start import start, help_cmd, button_callback, track_chat_member
 from handlers.admin import (
     admin_panel, stats_cmd, ban_cmd, unban_cmd,
-    logs_cmd, addgroup_cmd, admin_callback, ban_action_callback,
+    logs_cmd, addgroup_cmd, setchannel_cmd, mychats_cmd,
+    admin_callback, ban_action_callback,
 )
 from handlers.broadcast import get_broadcast_conversation
 from handlers.autodelete import autodelete_cmd, auto_delete_message
@@ -42,6 +43,41 @@ async def post_init(application):
     logger.info("✅ Database initialised (WAL mode).")
     bot_info = await application.bot.get_me()
     logger.info(f"✅ Bot started: @{bot_info.username}")
+
+    # ── Scoped command menus ─────────────────────────────────────────────────
+    # Commands visible to ALL users (general public)
+    public_commands = [
+        BotCommand("start",      "Start the bot"),
+        BotCommand("help",       "Show help message"),
+        BotCommand("autodelete", "Set auto-delete timer"),
+        BotCommand("settings",   "Open settings panel"),
+    ]
+
+    # Additional commands ONLY visible to the bot owner
+    owner_commands = public_commands + [
+        BotCommand("admin",     "Admin control panel"),
+        BotCommand("stats",     "Full bot statistics"),
+        BotCommand("broadcast", "Start a broadcast"),
+        BotCommand("ban",       "Ban a user"),
+        BotCommand("unban",     "Unban a user"),
+        BotCommand("logs",      "View last 10 broadcasts"),
+        BotCommand("gban",      "Global-ban a user"),
+        BotCommand("gunban",    "Remove a global ban"),
+        BotCommand("gbanlist",  "List all globally banned users"),
+        BotCommand("addgroup",   "Force-add a group to DB"),
+        BotCommand("setchannel", "Set channel button URL"),
+        BotCommand("mychats",    "List connected groups & channels"),
+    ]
+
+    from config import OWNER_ID
+    # Set default scope (regular users & groups)
+    await application.bot.set_my_commands(public_commands, scope=BotCommandScopeDefault())
+    # Set owner's private chat scope — override with full command list
+    await application.bot.set_my_commands(
+        owner_commands,
+        scope=BotCommandScopeChat(chat_id=OWNER_ID),
+    )
+    logger.info("✅ Bot commands registered (public + owner scope).")
 
 
 def main():
@@ -83,6 +119,8 @@ def main():
     app.add_handler(CommandHandler("unban", unban_cmd))
     app.add_handler(CommandHandler("logs", logs_cmd))
     app.add_handler(CommandHandler("addgroup", addgroup_cmd))
+    app.add_handler(CommandHandler("setchannel", setchannel_cmd))
+    app.add_handler(CommandHandler("mychats", mychats_cmd))
 
     # ── Auto-delete ──
     app.add_handler(CommandHandler("autodelete", autodelete_cmd))
@@ -99,10 +137,10 @@ def main():
     # ── Track bot joins/removals ──
     app.add_handler(ChatMemberHandler(track_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
 
-    # ── Auto-delete: listen to all group messages ──
+    # ── Auto-delete: listen to all group messages AND channel posts ──
     app.add_handler(
         MessageHandler(
-            filters.ChatType.GROUPS & ~filters.COMMAND,
+            (filters.ChatType.GROUPS | filters.UpdateType.CHANNEL_POSTS) & ~filters.COMMAND,
             auto_delete_message,
         )
     )
