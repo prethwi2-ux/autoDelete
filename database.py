@@ -68,6 +68,15 @@ async def init_db():
                 value       TEXT NOT NULL
             );
 
+            -- Hidden/whitelisted bot admins per chat
+            -- chat_id = 0 means global (any chat)
+            CREATE TABLE IF NOT EXISTS bot_admins (
+                chat_id     INTEGER NOT NULL,
+                user_id     INTEGER NOT NULL,
+                added_at    TEXT DEFAULT (datetime('now')),
+                PRIMARY KEY (chat_id, user_id)
+            );
+
             -- Indexes for fast lookups at scale
             CREATE INDEX IF NOT EXISTS idx_users_banned ON users(is_banned);
             CREATE INDEX IF NOT EXISTS idx_users_joined ON users(joined_at);
@@ -75,6 +84,7 @@ async def init_db():
             CREATE INDEX IF NOT EXISTS idx_autodelete_enabled ON autodelete_settings(enabled);
             CREATE INDEX IF NOT EXISTS idx_broadcast_log_id ON broadcast_log(id DESC);
             CREATE INDEX IF NOT EXISTS idx_gbanned_at ON gbanned_users(banned_at);
+            CREATE INDEX IF NOT EXISTS idx_bot_admins_user ON bot_admins(user_id);
         """)
         await db.commit()
 
@@ -332,3 +342,47 @@ async def set_setting(key: str, value: str) -> None:
             (key, value),
         )
         await db.commit()
+
+
+# ── Bot admins (hidden / whitelisted) ──────────────────────────────────────────
+
+async def add_bot_admin(chat_id: int, user_id: int) -> None:
+    """Whitelist a user as a bot admin for a specific chat (or globally if chat_id=0)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO bot_admins (chat_id, user_id) VALUES (?,?)",
+            (chat_id, user_id),
+        )
+        await db.commit()
+
+
+async def remove_bot_admin(chat_id: int, user_id: int) -> bool:
+    """Remove a bot admin entry. Returns True if a row was deleted."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "DELETE FROM bot_admins WHERE chat_id=? AND user_id=?",
+            (chat_id, user_id),
+        )
+        await db.commit()
+        return cur.rowcount > 0
+
+
+async def list_bot_admins(chat_id: int) -> list[int]:
+    """Return user_ids that are bot admins for the given chat OR globally (chat_id=0)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT user_id FROM bot_admins WHERE chat_id=? OR chat_id=0",
+            (chat_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+            return [r[0] for r in rows]
+
+
+async def is_bot_admin(chat_id: int, user_id: int) -> bool:
+    """True if user_id is a whitelisted bot admin for chat_id or globally."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT 1 FROM bot_admins WHERE (chat_id=? OR chat_id=0) AND user_id=? LIMIT 1",
+            (chat_id, user_id),
+        ) as cur:
+            return await cur.fetchone() is not None

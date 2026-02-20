@@ -14,6 +14,7 @@ from handlers.admin import (
     admin_panel, stats_cmd, ban_cmd, unban_cmd,
     logs_cmd, addgroup_cmd, setchannel_cmd, mychats_cmd,
     admin_callback, ban_action_callback,
+    addadmin_cmd, removeadmin_cmd, listadmins_cmd,
 )
 from handlers.broadcast import get_broadcast_conversation
 from handlers.autodelete import autodelete_cmd, auto_delete_message
@@ -64,9 +65,12 @@ async def post_init(application):
         BotCommand("gban",      "Global-ban a user"),
         BotCommand("gunban",    "Remove a global ban"),
         BotCommand("gbanlist",  "List all globally banned users"),
-        BotCommand("addgroup",   "Force-add a group to DB"),
-        BotCommand("setchannel", "Set channel button URL"),
-        BotCommand("mychats",    "List connected groups & channels"),
+        BotCommand("addgroup",      "Force-add a group to DB"),
+        BotCommand("setchannel",    "Set channel button URL"),
+        BotCommand("mychats",       "List connected groups & channels"),
+        BotCommand("addadmin",      "Whitelist a hidden admin"),
+        BotCommand("removeadmin",   "Remove a whitelisted admin"),
+        BotCommand("listadmins",    "List bot admins for a chat"),
     ]
 
     from config import OWNER_ID
@@ -121,6 +125,11 @@ def main():
     app.add_handler(CommandHandler("addgroup", addgroup_cmd))
     app.add_handler(CommandHandler("setchannel", setchannel_cmd))
     app.add_handler(CommandHandler("mychats", mychats_cmd))
+
+    # ── Hidden admin whitelist ──
+    app.add_handler(CommandHandler("addadmin",    addadmin_cmd))
+    app.add_handler(CommandHandler("removeadmin", removeadmin_cmd))
+    app.add_handler(CommandHandler("listadmins",  listadmins_cmd))
 
     # ── Auto-delete ──
     app.add_handler(CommandHandler("autodelete", autodelete_cmd))

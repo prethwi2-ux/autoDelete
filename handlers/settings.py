@@ -1,8 +1,8 @@
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes, CallbackQueryHandler
-from database import get_autodelete, set_autodelete, update_whitelist
+from database import get_autodelete, set_autodelete, update_whitelist, is_bot_admin
 from utils.decorators import group_admin_only
-from utils.helpers import human_time
+from utils.helpers import is_owner, human_time
 
 DELAY_OPTIONS = [
     ("5s", 5), ("30s", 30), ("1m", 60), ("5m", 300),
@@ -51,15 +51,24 @@ async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def settings_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     chat = query.message.chat
+    uid = query.from_user.id
 
-    # Only group admins can interact
-    try:
-        member = await context.bot.get_chat_member(chat.id, query.from_user.id)
-        if member.status not in ("administrator", "creator"):
-            await query.answer("⛔ Only admins can change settings.", show_alert=True)
-            return
-    except Exception:
-        await query.answer("⚠️ Could not verify admin status.", show_alert=True)
+    # Allow owner, bot-admin whitelist, and Telegram-visible admins
+    authorized = False
+    if is_owner(uid):
+        authorized = True
+    elif await is_bot_admin(chat.id, uid):
+        # Hidden/anonymous admin in our whitelist
+        authorized = True
+    else:
+        try:
+            member = await context.bot.get_chat_member(chat.id, uid)
+            authorized = member.status in ("administrator", "creator")
+        except Exception:
+            pass
+
+    if not authorized:
+        await query.answer("⛔ Only admins can change settings.", show_alert=True)
         return
 
     await query.answer()

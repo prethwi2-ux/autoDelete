@@ -6,6 +6,7 @@ from database import (
     get_stats, ban_user, get_broadcast_logs, add_group,
     get_gban_count, get_all_group_ids, set_setting, get_setting,
     get_all_groups_info,
+    add_bot_admin, remove_bot_admin, list_bot_admins,
 )
 from utils.helpers import format_stats, get_uptime
 from utils.cache import invalidate_ban
@@ -401,3 +402,126 @@ async def ban_action_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             f"👑 By: {_user_line(owner)}\n"
             f"🆔 Target: `{user_id}`"
         )
+
+
+# ── Hidden / Whitelisted admin management ───────────────────────────────────────
+
+@owner_only
+async def addadmin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """➕ Whitelist a user as a bot admin (handles hidden/anonymous admins).
+    Usage:
+      /addadmin <chat_id> <user_id>   — for a specific group/channel
+      /addadmin 0 <user_id>           — global (any chat)
+    """
+    msg = update.effective_message
+    if len(context.args) != 2:
+        await msg.reply_text(
+            "➕ *Add Bot Admin — Usage*\n\n"
+            "`/addadmin <chat_id> <user_id>`\n"
+            "`/addadmin 0 <user_id>` — global (works in any chat)\n\n"
+            "This whitelists the user so they can use admin-only bot commands "
+            "even if Telegram hides their admin status.",
+            parse_mode="Markdown",
+        )
+        return
+    try:
+        chat_id = int(context.args[0])
+        user_id = int(context.args[1])
+    except ValueError:
+        await msg.reply_text("❌ Both `chat_id` and `user_id` must be integers.", parse_mode="Markdown")
+        return
+
+    await add_bot_admin(chat_id, user_id)
+    scope = "`global`" if chat_id == 0 else f"`{chat_id}`"
+    await msg.reply_text(
+        f"✅ *Bot Admin Added*\n\n"
+        f"👤 User ID: `{user_id}`\n"
+        f"💬 Scope: {scope}\n\n"
+        f"_They can now use admin commands in the specified chat(s)._",
+        parse_mode="Markdown",
+    )
+    await log_event(
+        context.bot,
+        f"➕ *Bot Admin Added*\n"
+        f"👑 By: {_user_line(update.effective_user)}\n"
+        f"👤 User: `{user_id}`  Scope: {scope}"
+    )
+
+
+@owner_only
+async def removeadmin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """➖ Remove a whitelisted bot admin.
+    Usage:
+      /removeadmin <chat_id> <user_id>
+      /removeadmin 0 <user_id>   — remove global
+    """
+    msg = update.effective_message
+    if len(context.args) != 2:
+        await msg.reply_text(
+            "➖ *Remove Bot Admin — Usage*\n\n"
+            "`/removeadmin <chat_id> <user_id>`\n"
+            "`/removeadmin 0 <user_id>` — remove global entry",
+            parse_mode="Markdown",
+        )
+        return
+    try:
+        chat_id = int(context.args[0])
+        user_id = int(context.args[1])
+    except ValueError:
+        await msg.reply_text("❌ Both arguments must be integers.", parse_mode="Markdown")
+        return
+
+    removed = await remove_bot_admin(chat_id, user_id)
+    scope = "`global`" if chat_id == 0 else f"`{chat_id}`"
+    if removed:
+        await msg.reply_text(
+            f"✅ *Bot Admin Removed*\n\n"
+            f"👤 User `{user_id}` removed from scope {scope}.",
+            parse_mode="Markdown",
+        )
+        await log_event(
+            context.bot,
+            f"➖ *Bot Admin Removed*\n"
+            f"👑 By: {_user_line(update.effective_user)}\n"
+            f"👤 User: `{user_id}`  Scope: {scope}"
+        )
+    else:
+        await msg.reply_text(
+            f"ℹ️ No entry found for user `{user_id}` in scope {scope}.",
+            parse_mode="Markdown",
+        )
+
+
+@owner_only
+async def listadmins_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """📋 List all whitelisted bot admins for a chat.
+    Usage: /listadmins <chat_id>   (use 0 for global list)
+    """
+    msg = update.effective_message
+    if not context.args:
+        await msg.reply_text(
+            "📋 *List Bot Admins — Usage*\n\n"
+            "`/listadmins <chat_id>`\n"
+            "`/listadmins 0` — global whitelist",
+            parse_mode="Markdown",
+        )
+        return
+    try:
+        chat_id = int(context.args[0])
+    except ValueError:
+        await msg.reply_text("❌ `chat_id` must be an integer.", parse_mode="Markdown")
+        return
+
+    admins = await list_bot_admins(chat_id)
+    scope = "global (all chats)" if chat_id == 0 else f"chat `{chat_id}`"
+    if not admins:
+        await msg.reply_text(
+            f"📋 *Bot Admins for {scope}*\n\n_No whitelisted admins yet._\n"
+            f"Use `/addadmin {chat_id} <user_id>` to add one.",
+            parse_mode="Markdown",
+        )
+        return
+    lines = [f"📋 *Bot Admins for {scope}:*\n"]
+    for uid in admins:
+        lines.append(f"  • `{uid}`")
+    await msg.reply_text("\n".join(lines), parse_mode="Markdown")
